@@ -2,12 +2,14 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Navigation;
+using System.Windows.Threading;
 
 namespace PixelCalculator
 {
@@ -16,14 +18,31 @@ namespace PixelCalculator
     /// </summary>
     public partial class MainWindow : Window
     {
+        private const int MaxDimensionDigits = 7;
+        private const int MaxMegapixelsLength = 15;
+
         public MainWindow()
         {
             InitializeComponent();
             DataContext = new MainWindowViewModel();
         }
 
+        protected override void OnClosed(EventArgs e)
+        {
+            if (DataContext is MainWindowViewModel vm)
+            {
+                vm.Cleanup();
+            }
+            base.OnClosed(e);
+        }
+
         private void Hyperlink_RequestNavigate(object sender, RequestNavigateEventArgs e)
         {
+            if (e.Uri == null || (e.Uri.Scheme != Uri.UriSchemeHttp && e.Uri.Scheme != Uri.UriSchemeHttps))
+            {
+                return;
+            }
+
             try
             {
                 // .NET 8 中需显式设置 UseShellExecute = true 才能调用系统默认浏览器打开 URL
@@ -40,63 +59,140 @@ namespace PixelCalculator
             }
         }
 
+        private static string GetProposedText(TextBox textBox, string insertedText)
+        {
+            string currentText = textBox.Text ?? string.Empty;
+            int selectionStart = Math.Clamp(textBox.SelectionStart, 0, currentText.Length);
+            int selectionLength = Math.Clamp(textBox.SelectionLength, 0, currentText.Length - selectionStart);
+            return currentText.Remove(selectionStart, selectionLength).Insert(selectionStart, insertedText);
+        }
+
+        private static bool IsValidIntegerInput(string proposedText, int maxDigits)
+        {
+            return proposedText.Length <= maxDigits && proposedText.All(char.IsAsciiDigit);
+        }
+
+        private static bool IsValidDecimalInput(string proposedText)
+        {
+            if (proposedText.Length > MaxMegapixelsLength) return false;
+            if (string.IsNullOrEmpty(proposedText)) return true;
+
+            string normalized = proposedText.Replace(',', '.');
+            if (normalized == ".") return true;
+
+            int dotCount = 0;
+            foreach (char c in normalized)
+            {
+                if (c == '.')
+                {
+                    dotCount++;
+                    if (dotCount > 1) return false;
+                }
+                else if (!char.IsAsciiDigit(c))
+                {
+                    return false;
+                }
+            }
+
+            return double.TryParse(normalized, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double val)
+                   && double.IsFinite(val);
+        }
+
+        private static bool IsValidCustomRatioInput(string proposedText)
+        {
+            if (string.IsNullOrEmpty(proposedText) || proposedText.Length > 2 || proposedText.StartsWith('0'))
+            {
+                return false;
+            }
+
+            if (!proposedText.All(char.IsAsciiDigit))
+            {
+                return false;
+            }
+
+            return int.TryParse(proposedText, NumberStyles.None, CultureInfo.InvariantCulture, out int val)
+                   && val >= 1 && val <= 99;
+        }
+
         private void IntegerTextBox_PreviewTextInput(object sender, TextCompositionEventArgs e)
         {
-            e.Handled = !e.Text.All(char.IsDigit);
+            if (sender is not TextBox textBox || string.IsNullOrEmpty(e.Text))
+            {
+                e.Handled = true;
+                return;
+            }
+
+            string proposedText = GetProposedText(textBox, e.Text);
+            e.Handled = !IsValidIntegerInput(proposedText, MaxDimensionDigits);
+        }
+
+        private void IntegerTextBox_Pasting(object sender, DataObjectPastingEventArgs e)
+        {
+            if (sender is not TextBox textBox || !e.DataObject.GetDataPresent(DataFormats.Text))
+            {
+                e.CancelCommand();
+                return;
+            }
+
+            string pasteText = e.DataObject.GetData(DataFormats.Text) as string;
+            if (string.IsNullOrEmpty(pasteText))
+            {
+                e.CancelCommand();
+                return;
+            }
+
+            string proposedText = GetProposedText(textBox, pasteText);
+            if (!IsValidIntegerInput(proposedText, MaxDimensionDigits))
+            {
+                e.CancelCommand();
+            }
         }
 
         private void DecimalTextBox_PreviewTextInput(object sender, TextCompositionEventArgs e)
         {
-            TextBox textBox = sender as TextBox;
-            if (textBox == null) return;
+            if (sender is not TextBox textBox || string.IsNullOrEmpty(e.Text))
+            {
+                e.Handled = true;
+                return;
+            }
 
-            string newText = textBox.Text.Insert(textBox.CaretIndex, e.Text);
-            e.Handled = !IsTextDecimal(newText);
+            string proposedText = GetProposedText(textBox, e.Text);
+            e.Handled = !IsValidDecimalInput(proposedText);
         }
 
-        private bool IsTextDecimal(string text)
+        private void DecimalTextBox_Pasting(object sender, DataObjectPastingEventArgs e)
         {
-            if (text == "." || text == ",") return true;
-            return double.TryParse(text, out _);
-        }
+            if (sender is not TextBox textBox || !e.DataObject.GetDataPresent(DataFormats.Text))
+            {
+                e.CancelCommand();
+                return;
+            }
 
-        private void TextBox_TextChanged(object sender, TextChangedEventArgs e)
-        {
+            string pasteText = e.DataObject.GetData(DataFormats.Text) as string;
+            if (string.IsNullOrEmpty(pasteText))
+            {
+                e.CancelCommand();
+                return;
+            }
+
+            string proposedText = GetProposedText(textBox, pasteText);
+            if (!IsValidDecimalInput(proposedText))
+            {
+                e.CancelCommand();
+            }
         }
 
         // 自定义比例输入框：限制最多只能输入两位大于0的整数 (1~99)
         private void CustomRatioTextBox_PreviewTextInput(object sender, TextCompositionEventArgs e)
         {
-            if (sender is not TextBox textBox) return;
-
-            if (!e.Text.All(char.IsDigit))
+            if (sender is not TextBox textBox || string.IsNullOrEmpty(e.Text))
             {
                 e.Handled = true;
                 return;
             }
 
-            string currentText = textBox.Text;
-            int selectionStart = textBox.SelectionStart;
-            int selectionLength = textBox.SelectionLength;
-            string proposedText = currentText.Remove(selectionStart, selectionLength).Insert(selectionStart, e.Text);
-
-            if (proposedText.Length > 2 || proposedText.StartsWith("0"))
-            {
-                e.Handled = true;
-                return;
-            }
-
-            if (int.TryParse(proposedText, out int val))
-            {
-                if (val < 1 || val > 99)
-                {
-                    e.Handled = true;
-                }
-            }
-            else
-            {
-                e.Handled = true;
-            }
+            string proposedText = GetProposedText(textBox, e.Text);
+            e.Handled = !IsValidCustomRatioInput(proposedText);
         }
 
         // 避免 RadioButton 内部拦截 MouseCapture 导致 TextBox 失焦
@@ -128,25 +224,39 @@ namespace PixelCalculator
         // 拦截并过滤非法剪贴板粘贴数据
         private void CustomRatioTextBox_Pasting(object sender, DataObjectPastingEventArgs e)
         {
-            if (e.DataObject.GetDataPresent(DataFormats.Text))
-            {
-                string pasteText = (string)e.DataObject.GetData(DataFormats.Text);
-                if (sender is TextBox textBox)
-                {
-                    string currentText = textBox.Text;
-                    int selectionStart = textBox.SelectionStart;
-                    int selectionLength = textBox.SelectionLength;
-                    string proposedText = currentText.Remove(selectionStart, selectionLength).Insert(selectionStart, pasteText);
-
-                    if (proposedText.Length > 2 || proposedText.StartsWith("0") || !int.TryParse(proposedText, out int val) || val < 1 || val > 99)
-                    {
-                        e.CancelCommand();
-                    }
-                }
-            }
-            else
+            if (sender is not TextBox textBox || !e.DataObject.GetDataPresent(DataFormats.Text))
             {
                 e.CancelCommand();
+                return;
+            }
+
+            string pasteText = e.DataObject.GetData(DataFormats.Text) as string;
+            if (string.IsNullOrEmpty(pasteText))
+            {
+                e.CancelCommand();
+                return;
+            }
+
+            string proposedText = GetProposedText(textBox, pasteText);
+            if (!IsValidCustomRatioInput(proposedText))
+            {
+                e.CancelCommand();
+            }
+        }
+
+        private void ResultWidthTextBlock_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            if (DataContext is MainWindowViewModel vm)
+            {
+                vm.CopyResultValue(vm.ResultWidthValue);
+            }
+        }
+
+        private void ResultHeightTextBlock_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            if (DataContext is MainWindowViewModel vm)
+            {
+                vm.CopyResultValue(vm.ResultHeightValue);
             }
         }
     }
@@ -165,7 +275,7 @@ namespace PixelCalculator
     }
 
     /// <summary>
-    /// 存储比例信息及动态矩形渲染的高级项
+    /// 存储比例信息及选中状态
     /// </summary>
     public class RatioItem : ObservableObject
     {
@@ -174,6 +284,7 @@ namespace PixelCalculator
         private double _heightRatio = 1;
         private string _customWidthText;
         private string _customHeightText;
+        private bool _isSelected;
 
         public bool IsCustom { get; set; }
 
@@ -188,12 +299,11 @@ namespace PixelCalculator
             get => _widthRatio;
             set
             {
+                if (!double.IsFinite(value) || value <= 0) return;
                 if (Math.Abs(_widthRatio - value) > 0.0001)
                 {
                     _widthRatio = value;
                     OnPropertyChanged();
-                    OnPropertyChanged(nameof(DisplayWidth));
-                    OnPropertyChanged(nameof(DisplayHeight));
                 }
             }
         }
@@ -203,12 +313,11 @@ namespace PixelCalculator
             get => _heightRatio;
             set
             {
+                if (!double.IsFinite(value) || value <= 0) return;
                 if (Math.Abs(_heightRatio - value) > 0.0001)
                 {
                     _heightRatio = value;
                     OnPropertyChanged();
-                    OnPropertyChanged(nameof(DisplayWidth));
-                    OnPropertyChanged(nameof(DisplayHeight));
                 }
             }
         }
@@ -222,8 +331,6 @@ namespace PixelCalculator
                 _customWidthText = value;
                 OnPropertyChanged();
                 UpdateCustomRatio();
-                OnPropertyChanged(nameof(DisplayWidth));
-                OnPropertyChanged(nameof(DisplayHeight));
             }
         }
 
@@ -236,48 +343,64 @@ namespace PixelCalculator
                 _customHeightText = value;
                 OnPropertyChanged();
                 UpdateCustomRatio();
-                OnPropertyChanged(nameof(DisplayWidth));
-                OnPropertyChanged(nameof(DisplayHeight));
+            }
+        }
+
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set
+            {
+                if (_isSelected == value) return;
+                _isSelected = value;
+                OnPropertyChanged();
+                if (_isSelected)
+                {
+                    OnSelected?.Invoke(this);
+                }
             }
         }
 
         public Action OnRatioChanged { get; set; }
+        public Action<RatioItem> OnSelected { get; set; }
+
+        public void SetSelectedSilent(bool isSelected)
+        {
+            if (_isSelected == isSelected) return;
+            _isSelected = isSelected;
+            OnPropertyChanged(nameof(IsSelected));
+        }
 
         private void UpdateCustomRatio()
         {
-            if (int.TryParse(_customWidthText, out int w) && w > 0 &&
-                int.TryParse(_customHeightText, out int h) && h > 0)
+            if (int.TryParse(_customWidthText, NumberStyles.None, CultureInfo.InvariantCulture, out int w) && w >= 1 && w <= 99 &&
+                int.TryParse(_customHeightText, NumberStyles.None, CultureInfo.InvariantCulture, out int h) && h >= 1 && h <= 99)
             {
                 WidthRatio = w;
                 HeightRatio = h;
                 OnRatioChanged?.Invoke();
             }
         }
+    }
 
-        // 当自定义项尚未同时填入两者时，保持正方形占位；填完后动态按比例缩放
-        public double DisplayWidth
-        {
-            get
-            {
-                if (IsCustom && (string.IsNullOrWhiteSpace(_customWidthText) || string.IsNullOrWhiteSpace(_customHeightText)))
-                {
-                    return 24;
-                }
-                return WidthRatio >= HeightRatio ? 24 : Math.Max(2, 24 * (WidthRatio / HeightRatio));
-            }
-        }
+    /// <summary>
+    /// 倍数对齐方式
+    /// </summary>
+    public enum AlignMode
+    {
+        Up,
+        Down,
+        WidthUpHeightDown,
+        WidthDownHeightUp
+    }
 
-        public double DisplayHeight
-        {
-            get
-            {
-                if (IsCustom && (string.IsNullOrWhiteSpace(_customWidthText) || string.IsNullOrWhiteSpace(_customHeightText)))
-                {
-                    return 24;
-                }
-                return HeightRatio >= WidthRatio ? 24 : Math.Max(2, 24 * (HeightRatio / WidthRatio));
-            }
-        }
+    /// <summary>
+    /// 对齐方式下拉选项
+    /// </summary>
+    public class AlignModeOption
+    {
+        public AlignMode Mode { get; init; }
+        public string DisplayName { get; init; }
     }
 
     /// <summary>
@@ -292,47 +415,134 @@ namespace PixelCalculator
             Megapixels
         }
 
+        private const int MaxDimension = 9_999_999;
+        private const double PreviewMaxSize = 84.0;
+        private const string DefaultCopyHintText = "点击数值可复制 (Click to Copy)";
+
+        private bool _isAspectRatioLocked = true;
         private RatioItem _selectedRatio;
         private int? _width;
         private int? _height;
         private string _megapixelsRaw;
+
+        private bool _isMultipleAlignEnabled;
+        private int _selectedMultiple = 16;
+        private AlignModeOption _selectedAlignMode;
+
         private string _totalPixelsDisplay = "-";
+        private string _resultWidthDisplay = "-";
+        private string _resultHeightDisplay = "-";
+        private string _copyHintText = DefaultCopyHintText;
+        private bool _isCopyFeedbackActive;
+        private bool _isCopyErrorActive;
+        private bool _hasResult;
+        private double _previewBoxWidth = PreviewMaxSize;
+        private double _previewBoxHeight = PreviewMaxSize;
+
         private bool _isUpdating;
         private InputSource _lastSource = InputSource.Width;
+        private readonly List<InputSource> _recentInputs = new();
+        private readonly DispatcherTimer _copyFeedbackTimer;
 
-        public List<RatioItem> Ratios { get; }
+        public RatioItem OneToOneRatio { get; }
+        public List<RatioItem> PairRatios { get; }
+        public RatioItem CustomRatio { get; }
+        public List<RatioItem> AllRatios { get; }
+
+        public List<int> MultipleOptions { get; } = new() { 8, 16, 32, 64 };
+
+        public List<AlignModeOption> AlignModes { get; } = new()
+        {
+            new AlignModeOption { Mode = AlignMode.Up, DisplayName = "向上对齐 (Up)" },
+            new AlignModeOption { Mode = AlignMode.Down, DisplayName = "向下对齐 (Down)" },
+            new AlignModeOption { Mode = AlignMode.WidthUpHeightDown, DisplayName = "宽度向上、高度向下 (W↑ H↓)" },
+            new AlignModeOption { Mode = AlignMode.WidthDownHeightUp, DisplayName = "宽度向下、高度向上 (W↓ H↑)" }
+        };
 
         public MainWindowViewModel()
         {
-            Ratios = new List<RatioItem>
+            OneToOneRatio = new RatioItem { Name = "1:1", WidthRatio = 1, HeightRatio = 1 };
+
+            PairRatios = new List<RatioItem>
             {
-                new RatioItem { Name = "1:1", WidthRatio = 1, HeightRatio = 1 },
                 new RatioItem { Name = "16:9", WidthRatio = 16, HeightRatio = 9 },
                 new RatioItem { Name = "9:16", WidthRatio = 9, HeightRatio = 16 },
                 new RatioItem { Name = "4:3", WidthRatio = 4, HeightRatio = 3 },
                 new RatioItem { Name = "3:4", WidthRatio = 3, HeightRatio = 4 },
                 new RatioItem { Name = "3:2", WidthRatio = 3, HeightRatio = 2 },
-                new RatioItem { Name = "2:3", WidthRatio = 2, HeightRatio = 3 }
+                new RatioItem { Name = "2:3", WidthRatio = 2, HeightRatio = 3 },
+                new RatioItem { Name = "5:4", WidthRatio = 5, HeightRatio = 4 },
+                new RatioItem { Name = "4:5", WidthRatio = 4, HeightRatio = 5 },
+                new RatioItem { Name = "16:10", WidthRatio = 16, HeightRatio = 10 },
+                new RatioItem { Name = "10:16", WidthRatio = 10, HeightRatio = 16 },
+                new RatioItem { Name = "21:9", WidthRatio = 21, HeightRatio = 9 },
+                new RatioItem { Name = "9:21", WidthRatio = 9, HeightRatio = 21 }
             };
 
-            // 最下方加入自定义比例项
-            var customItem = new RatioItem
+            CustomRatio = new RatioItem
             {
                 Name = "自定义",
                 IsCustom = true,
                 WidthRatio = 1,
                 HeightRatio = 1
             };
-            customItem.OnRatioChanged = () =>
+            CustomRatio.OnRatioChanged = () =>
             {
-                if (SelectedRatio == customItem)
+                if (SelectedRatio == CustomRatio && IsAspectRatioLocked)
                 {
                     OnSelectedRatioChanged();
                 }
             };
-            Ratios.Add(customItem);
 
-            SelectedRatio = Ratios[1];
+            AllRatios = new List<RatioItem> { OneToOneRatio };
+            AllRatios.AddRange(PairRatios);
+            AllRatios.Add(CustomRatio);
+
+            foreach (var item in AllRatios)
+            {
+                item.OnSelected = r => SelectedRatio = r;
+            }
+
+            // 默认选中 16:9 与 向上对齐
+            SelectedRatio = PairRatios[0];
+            _selectedAlignMode = AlignModes[0];
+
+            _copyFeedbackTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(1.5)
+            };
+            _copyFeedbackTimer.Tick += (_, _) =>
+            {
+                _copyFeedbackTimer.Stop();
+                IsCopyFeedbackActive = false;
+                IsCopyErrorActive = false;
+                CopyHintText = DefaultCopyHintText;
+            };
+        }
+
+        public void Cleanup()
+        {
+            _copyFeedbackTimer.Stop();
+        }
+
+        public bool IsAspectRatioLocked
+        {
+            get => _isAspectRatioLocked;
+            set
+            {
+                if (_isAspectRatioLocked == value) return;
+                _isAspectRatioLocked = value;
+                OnPropertyChanged();
+
+                if (_isAspectRatioLocked)
+                {
+                    OnSelectedRatioChanged();
+                }
+                else
+                {
+                    OnUnlockedModeEntered();
+                }
+            }
         }
 
         public RatioItem SelectedRatio
@@ -340,10 +550,19 @@ namespace PixelCalculator
             get => _selectedRatio;
             set
             {
-                if (_selectedRatio == value) return;
+                if (value == null || _selectedRatio == value) return;
                 _selectedRatio = value;
-                OnPropertyChanged(nameof(SelectedRatio));
-                OnSelectedRatioChanged();
+
+                foreach (var item in AllRatios)
+                {
+                    item.SetSelectedSilent(item == value);
+                }
+
+                OnPropertyChanged();
+                if (IsAspectRatioLocked)
+                {
+                    OnSelectedRatioChanged();
+                }
             }
         }
 
@@ -352,22 +571,14 @@ namespace PixelCalculator
             get => _width;
             set
             {
-                if (_width == value) return;
-                _width = value;
-                OnPropertyChanged(nameof(Width));
+                int? clamped = value.HasValue && value.Value > MaxDimension ? MaxDimension : value;
+                if (_width == clamped) return;
+                _width = clamped;
+                OnPropertyChanged();
 
                 if (!_isUpdating)
                 {
-                    _isUpdating = true;
-                    _lastSource = InputSource.Width;
-                    try
-                    {
-                        CalculateFromWidth();
-                    }
-                    finally
-                    {
-                        _isUpdating = false;
-                    }
+                    HandleUserInput(InputSource.Width);
                 }
             }
         }
@@ -377,22 +588,14 @@ namespace PixelCalculator
             get => _height;
             set
             {
-                if (_height == value) return;
-                _height = value;
-                OnPropertyChanged(nameof(Height));
+                int? clamped = value.HasValue && value.Value > MaxDimension ? MaxDimension : value;
+                if (_height == clamped) return;
+                _height = clamped;
+                OnPropertyChanged();
 
                 if (!_isUpdating)
                 {
-                    _isUpdating = true;
-                    _lastSource = InputSource.Height;
-                    try
-                    {
-                        CalculateFromHeight();
-                    }
-                    finally
-                    {
-                        _isUpdating = false;
-                    }
+                    HandleUserInput(InputSource.Height);
                 }
             }
         }
@@ -404,21 +607,48 @@ namespace PixelCalculator
             {
                 if (_megapixelsRaw == value) return;
                 _megapixelsRaw = value;
-                OnPropertyChanged(nameof(MegapixelsRaw));
+                OnPropertyChanged();
 
                 if (!_isUpdating)
                 {
-                    _isUpdating = true;
-                    _lastSource = InputSource.Megapixels;
-                    try
-                    {
-                        CalculateFromMegapixels();
-                    }
-                    finally
-                    {
-                        _isUpdating = false;
-                    }
+                    HandleUserInput(InputSource.Megapixels);
                 }
+            }
+        }
+
+        public bool IsMultipleAlignEnabled
+        {
+            get => _isMultipleAlignEnabled;
+            set
+            {
+                if (_isMultipleAlignEnabled == value) return;
+                _isMultipleAlignEnabled = value;
+                OnPropertyChanged();
+                UpdateResultDisplay();
+            }
+        }
+
+        public int SelectedMultiple
+        {
+            get => _selectedMultiple;
+            set
+            {
+                if (_selectedMultiple == value) return;
+                _selectedMultiple = value;
+                OnPropertyChanged();
+                UpdateResultDisplay();
+            }
+        }
+
+        public AlignModeOption SelectedAlignMode
+        {
+            get => _selectedAlignMode;
+            set
+            {
+                if (_selectedAlignMode == value) return;
+                _selectedAlignMode = value;
+                OnPropertyChanged();
+                UpdateResultDisplay();
             }
         }
 
@@ -429,8 +659,299 @@ namespace PixelCalculator
             {
                 if (_totalPixelsDisplay == value) return;
                 _totalPixelsDisplay = value;
-                OnPropertyChanged(nameof(TotalPixelsDisplay));
+                OnPropertyChanged();
             }
+        }
+
+        public string ResultWidthDisplay
+        {
+            get => _resultWidthDisplay;
+            set
+            {
+                if (_resultWidthDisplay == value) return;
+                _resultWidthDisplay = value;
+                OnPropertyChanged();
+            }
+        }
+
+        public string ResultHeightDisplay
+        {
+            get => _resultHeightDisplay;
+            set
+            {
+                if (_resultHeightDisplay == value) return;
+                _resultHeightDisplay = value;
+                OnPropertyChanged();
+            }
+        }
+
+        public int? ResultWidthValue { get; private set; }
+        public int? ResultHeightValue { get; private set; }
+
+        public string CopyHintText
+        {
+            get => _copyHintText;
+            set
+            {
+                if (_copyHintText == value) return;
+                _copyHintText = value;
+                OnPropertyChanged();
+            }
+        }
+
+        public bool IsCopyFeedbackActive
+        {
+            get => _isCopyFeedbackActive;
+            set
+            {
+                if (_isCopyFeedbackActive == value) return;
+                _isCopyFeedbackActive = value;
+                OnPropertyChanged();
+            }
+        }
+
+        public bool IsCopyErrorActive
+        {
+            get => _isCopyErrorActive;
+            set
+            {
+                if (_isCopyErrorActive == value) return;
+                _isCopyErrorActive = value;
+                OnPropertyChanged();
+            }
+        }
+
+        public bool HasResult
+        {
+            get => _hasResult;
+            set
+            {
+                if (_hasResult == value) return;
+                _hasResult = value;
+                OnPropertyChanged();
+            }
+        }
+
+        public double PreviewBoxWidth
+        {
+            get => _previewBoxWidth;
+            set
+            {
+                if (!double.IsFinite(value)) return;
+                if (Math.Abs(_previewBoxWidth - value) > 0.01)
+                {
+                    _previewBoxWidth = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+
+        public double PreviewBoxHeight
+        {
+            get => _previewBoxHeight;
+            set
+            {
+                if (!double.IsFinite(value)) return;
+                if (Math.Abs(_previewBoxHeight - value) > 0.01)
+                {
+                    _previewBoxHeight = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+
+        public void CopyResultValue(int? value)
+        {
+            if (!HasResult || !value.HasValue) return;
+
+            string text = value.Value.ToString(CultureInfo.InvariantCulture);
+            _copyFeedbackTimer.Stop();
+
+            try
+            {
+                Clipboard.SetText(text);
+                IsCopyErrorActive = false;
+                IsCopyFeedbackActive = true;
+                CopyHintText = $"✓ {text}";
+            }
+            catch
+            {
+                IsCopyFeedbackActive = false;
+                IsCopyErrorActive = true;
+                CopyHintText = "复制失败";
+            }
+
+            _copyFeedbackTimer.Start();
+        }
+
+        private static bool TryParseMegapixels(string raw, out double mp)
+        {
+            mp = 0;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+
+            string normalized = raw.Replace(',', '.');
+            return double.TryParse(normalized, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out mp)
+                   && double.IsFinite(mp)
+                   && mp > 0;
+        }
+
+        private static int ClampDimension(double value)
+        {
+            if (!double.IsFinite(value) || value <= 1.0) return 1;
+            if (value >= MaxDimension) return MaxDimension;
+            return Math.Clamp((int)Math.Round(value), 1, MaxDimension);
+        }
+
+        private static bool HasValidRatio(RatioItem ratio)
+        {
+            return ratio != null
+                   && double.IsFinite(ratio.WidthRatio) && ratio.WidthRatio > 0
+                   && double.IsFinite(ratio.HeightRatio) && ratio.HeightRatio > 0;
+        }
+
+        private void RecordRecentInput(InputSource source)
+        {
+            _lastSource = source;
+            _recentInputs.Remove(source);
+            _recentInputs.Add(source);
+            if (_recentInputs.Count > 2)
+            {
+                _recentInputs.RemoveAt(0);
+            }
+        }
+
+        private void HandleUserInput(InputSource source)
+        {
+            _isUpdating = true;
+            RecordRecentInput(source);
+            try
+            {
+                if (IsAspectRatioLocked)
+                {
+                    switch (source)
+                    {
+                        case InputSource.Width:
+                            CalculateFromWidthLocked();
+                            break;
+                        case InputSource.Height:
+                            CalculateFromHeightLocked();
+                            break;
+                        case InputSource.Megapixels:
+                            CalculateFromMegapixelsLocked();
+                            break;
+                    }
+                }
+                else
+                {
+                    CalculateUnlocked(source);
+                }
+            }
+            finally
+            {
+                _isUpdating = false;
+            }
+        }
+
+        private void OnUnlockedModeEntered()
+        {
+            if (_isUpdating) return;
+
+            _isUpdating = true;
+            try
+            {
+                if (_width.HasValue && _width.Value > 0 && _height.HasValue && _height.Value > 0)
+                {
+                    double mp = (double)_width.Value * _height.Value / 1_000_000.0;
+                    _megapixelsRaw = mp.ToString("0.###", CultureInfo.InvariantCulture);
+                    OnPropertyChanged(nameof(MegapixelsRaw));
+
+                    _recentInputs.Clear();
+                    _recentInputs.Add(InputSource.Width);
+                    _recentInputs.Add(InputSource.Height);
+                }
+
+                UpdateResultDisplay();
+            }
+            finally
+            {
+                _isUpdating = false;
+            }
+        }
+
+        private bool IsSourceValid(InputSource source)
+        {
+            return source switch
+            {
+                InputSource.Width => _width.HasValue && _width.Value > 0,
+                InputSource.Height => _height.HasValue && _height.Value > 0,
+                InputSource.Megapixels => TryParseMegapixels(_megapixelsRaw, out _),
+                _ => false
+            };
+        }
+
+        private void CalculateUnlocked(InputSource currentSource)
+        {
+            if (!IsSourceValid(currentSource))
+            {
+                UpdateResultDisplay();
+                return;
+            }
+
+            // 寻找除当前编辑项之外的另一个有效字段，优先取最近编辑过的字段
+            InputSource? partnerSource = null;
+            for (int i = _recentInputs.Count - 1; i >= 0; i--)
+            {
+                var candidate = _recentInputs[i];
+                if (candidate != currentSource && IsSourceValid(candidate))
+                {
+                    partnerSource = candidate;
+                    break;
+                }
+            }
+
+            if (partnerSource == null)
+            {
+                foreach (InputSource candidate in Enum.GetValues<InputSource>())
+                {
+                    if (candidate != currentSource && IsSourceValid(candidate))
+                    {
+                        partnerSource = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (partnerSource == null)
+            {
+                UpdateResultDisplay();
+                return;
+            }
+
+            // 根据两个已知量计算第三个量
+            bool hasW = currentSource == InputSource.Width || partnerSource == InputSource.Width;
+            bool hasH = currentSource == InputSource.Height || partnerSource == InputSource.Height;
+            bool hasMP = currentSource == InputSource.Megapixels || partnerSource == InputSource.Megapixels;
+
+            if (hasW && hasH && _width.HasValue && _height.HasValue)
+            {
+                double mp = (double)_width.Value * _height.Value / 1_000_000.0;
+                _megapixelsRaw = mp.ToString("0.###", CultureInfo.InvariantCulture);
+                OnPropertyChanged(nameof(MegapixelsRaw));
+            }
+            else if (hasW && hasMP && _width.HasValue && _width.Value > 0 && TryParseMegapixels(_megapixelsRaw, out double mpW))
+            {
+                int calculatedHeight = ClampDimension(mpW * 1_000_000.0 / _width.Value);
+                _height = calculatedHeight;
+                OnPropertyChanged(nameof(Height));
+            }
+            else if (hasH && hasMP && _height.HasValue && _height.Value > 0 && TryParseMegapixels(_megapixelsRaw, out double mpH))
+            {
+                int calculatedWidth = ClampDimension(mpH * 1_000_000.0 / _height.Value);
+                _width = calculatedWidth;
+                OnPropertyChanged(nameof(Width));
+            }
+
+            UpdateResultDisplay();
         }
 
         private void OnSelectedRatioChanged()
@@ -443,24 +964,24 @@ namespace PixelCalculator
                 switch (_lastSource)
                 {
                     case InputSource.Megapixels:
-                        if (double.TryParse(_megapixelsRaw, out double mp) && mp > 0)
+                        if (TryParseMegapixels(_megapixelsRaw, out _))
                         {
-                            CalculateFromMegapixels();
+                            CalculateFromMegapixelsLocked();
                         }
                         else if (_width.HasValue)
                         {
-                            CalculateFromWidth();
+                            CalculateFromWidthLocked();
                         }
                         break;
 
                     case InputSource.Height:
                         if (_height.HasValue)
                         {
-                            CalculateFromHeight();
+                            CalculateFromHeightLocked();
                         }
                         else if (_width.HasValue)
                         {
-                            CalculateFromWidth();
+                            CalculateFromWidthLocked();
                         }
                         break;
 
@@ -468,15 +989,15 @@ namespace PixelCalculator
                     default:
                         if (_width.HasValue)
                         {
-                            CalculateFromWidth();
+                            CalculateFromWidthLocked();
                         }
                         else if (_height.HasValue)
                         {
-                            CalculateFromHeight();
+                            CalculateFromHeightLocked();
                         }
-                        else if (double.TryParse(_megapixelsRaw, out double mpVal) && mpVal > 0)
+                        else if (TryParseMegapixels(_megapixelsRaw, out _))
                         {
-                            CalculateFromMegapixels();
+                            CalculateFromMegapixelsLocked();
                         }
                         break;
                 }
@@ -487,16 +1008,16 @@ namespace PixelCalculator
             }
         }
 
-        private void CalculateFromWidth()
+        private void CalculateFromWidthLocked()
         {
-            if (SelectedRatio != null && _width.HasValue && _width.Value > 0)
+            if (HasValidRatio(SelectedRatio) && _width.HasValue && _width.Value > 0)
             {
-                int calculatedHeight = (int)Math.Round((double)_width.Value * SelectedRatio.HeightRatio / SelectedRatio.WidthRatio);
+                int calculatedHeight = ClampDimension((double)_width.Value * SelectedRatio.HeightRatio / SelectedRatio.WidthRatio);
                 _height = calculatedHeight;
                 OnPropertyChanged(nameof(Height));
 
                 double mp = (double)_width.Value * calculatedHeight / 1_000_000.0;
-                _megapixelsRaw = mp.ToString("0.###");
+                _megapixelsRaw = mp.ToString("0.###", CultureInfo.InvariantCulture);
                 OnPropertyChanged(nameof(MegapixelsRaw));
             }
             else if (!_width.HasValue)
@@ -507,19 +1028,19 @@ namespace PixelCalculator
                 OnPropertyChanged(nameof(MegapixelsRaw));
             }
 
-            UpdateTotalPixelsDisplay();
+            UpdateResultDisplay();
         }
 
-        private void CalculateFromHeight()
+        private void CalculateFromHeightLocked()
         {
-            if (SelectedRatio != null && _height.HasValue && _height.Value > 0)
+            if (HasValidRatio(SelectedRatio) && _height.HasValue && _height.Value > 0)
             {
-                int calculatedWidth = (int)Math.Round((double)_height.Value * SelectedRatio.WidthRatio / SelectedRatio.HeightRatio);
+                int calculatedWidth = ClampDimension((double)_height.Value * SelectedRatio.WidthRatio / SelectedRatio.HeightRatio);
                 _width = calculatedWidth;
                 OnPropertyChanged(nameof(Width));
 
                 double mp = (double)calculatedWidth * _height.Value / 1_000_000.0;
-                _megapixelsRaw = mp.ToString("0.###");
+                _megapixelsRaw = mp.ToString("0.###", CultureInfo.InvariantCulture);
                 OnPropertyChanged(nameof(MegapixelsRaw));
             }
             else if (!_height.HasValue)
@@ -530,10 +1051,10 @@ namespace PixelCalculator
                 OnPropertyChanged(nameof(MegapixelsRaw));
             }
 
-            UpdateTotalPixelsDisplay();
+            UpdateResultDisplay();
         }
 
-        private void CalculateFromMegapixels()
+        private void CalculateFromMegapixelsLocked()
         {
             if (string.IsNullOrWhiteSpace(_megapixelsRaw))
             {
@@ -541,33 +1062,83 @@ namespace PixelCalculator
                 _height = null;
                 OnPropertyChanged(nameof(Width));
                 OnPropertyChanged(nameof(Height));
-                UpdateTotalPixelsDisplay();
+                UpdateResultDisplay();
                 return;
             }
 
-            if (SelectedRatio != null && double.TryParse(_megapixelsRaw, out double mp) && mp > 0)
+            if (HasValidRatio(SelectedRatio) && TryParseMegapixels(_megapixelsRaw, out double mp))
             {
                 double totalPixels = mp * 1_000_000.0;
                 double ratio = SelectedRatio.WidthRatio / SelectedRatio.HeightRatio;
 
-                _width = (int)Math.Round(Math.Sqrt(totalPixels * ratio));
-                _height = (int)Math.Round(Math.Sqrt(totalPixels / ratio));
+                _width = ClampDimension(Math.Sqrt(totalPixels * ratio));
+                _height = ClampDimension(Math.Sqrt(totalPixels / ratio));
                 OnPropertyChanged(nameof(Width));
                 OnPropertyChanged(nameof(Height));
             }
 
-            UpdateTotalPixelsDisplay();
+            UpdateResultDisplay();
         }
 
-        private void UpdateTotalPixelsDisplay()
+        private static int AlignValue(int value, int multiple, bool alignUp)
+        {
+            if (multiple <= 0) return Math.Max(1, value);
+
+            long v = Math.Max(1, value);
+            long m = multiple;
+
+            long aligned = alignUp
+                ? ((v + m - 1) / m) * m
+                : Math.Max(m, (v / m) * m);
+
+            return (int)Math.Clamp(aligned, 1L, int.MaxValue);
+        }
+
+        private void UpdateResultDisplay()
         {
             if (_width.HasValue && _height.HasValue && _width.Value > 0 && _height.Value > 0)
             {
-                long total = (long)_width.Value * _height.Value;
-                TotalPixelsDisplay = $"{total:N0} 像素";
+                int displayW = _width.Value;
+                int displayH = _height.Value;
+
+                if (IsMultipleAlignEnabled && SelectedMultiple > 0 && SelectedAlignMode != null)
+                {
+                    bool widthUp = SelectedAlignMode.Mode is AlignMode.Up or AlignMode.WidthUpHeightDown;
+                    bool heightUp = SelectedAlignMode.Mode is AlignMode.Up or AlignMode.WidthDownHeightUp;
+
+                    displayW = AlignValue(displayW, SelectedMultiple, widthUp);
+                    displayH = AlignValue(displayH, SelectedMultiple, heightUp);
+                }
+
+                HasResult = true;
+                ResultWidthValue = displayW;
+                ResultHeightValue = displayH;
+                ResultWidthDisplay = $"{displayW} px";
+                ResultHeightDisplay = $"{displayH} px";
+
+                long total = (long)displayW * displayH;
+                TotalPixelsDisplay = $"总像素 (Total): {total:N0} px";
+
+                double w = displayW;
+                double h = displayH;
+                if (w >= h)
+                {
+                    PreviewBoxWidth = PreviewMaxSize;
+                    PreviewBoxHeight = Math.Max(4.0, PreviewMaxSize * (h / w));
+                }
+                else
+                {
+                    PreviewBoxHeight = PreviewMaxSize;
+                    PreviewBoxWidth = Math.Max(4.0, PreviewMaxSize * (w / h));
+                }
             }
             else
             {
+                HasResult = false;
+                ResultWidthValue = null;
+                ResultHeightValue = null;
+                ResultWidthDisplay = "-";
+                ResultHeightDisplay = "-";
                 TotalPixelsDisplay = "-";
             }
         }

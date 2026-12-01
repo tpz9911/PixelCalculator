@@ -2,9 +2,9 @@
 
 ### 【简介 Intro】
 
-**PixelCalculator** 根据选择的画面宽高比例和宽、高或总像素中任意一个属性值，计算图片的另外两个属性值。
+**PixelCalculator** 根据选择的图像宽高比、宽、高或总像素等参数，计算图像的尺寸。
 
-Calculate the remaining two properties of an image based on the selected aspect ratio and any one value of width, height, or total pixels.
+Calculate the size of an image based on the selected aspect ratio, width, height, or total pixels.
 
 ### 【截图 Snapshot】
 
